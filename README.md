@@ -184,6 +184,11 @@ If nothing writes `X-Forwarded-For`, or the network address-translates the
 caller, `client` is empty and the capture cannot name the scanner; that is a
 property of the path in front, not of the capture.
 
+Behind nginx the capture can also be given a name (`server_name 42ingress`) and
+adopt parked names — a `404.<domain>` holder exists to answer nothing, which is
+exactly what the capture does, with a record. `configs/nginx-capture.conf` has
+both the catch-all and the named vhost.
+
 An observation gateway is a named exception in the preflight: a tokenless public
 bind is refused unless **both** `allow_empty` and a capture file are set, so an
 operator who forgets a token on a serving gateway is still stopped. It also needs
