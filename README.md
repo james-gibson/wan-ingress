@@ -168,6 +168,22 @@ cookies stripped. That is the scan:
  "headers":{"User-Agent":"Censys/1.0","Accept":"*/*"}}
 ```
 
+Behind a TLS terminator or load balancer the socket peer is the proxy, so the
+front also writes `client`: the address the proxy appended to
+`X-Forwarded-For`. `remote` stays the socket peer, and the forwarded value is
+only taken when the peer is in `terminator` — an `X-Forwarded-For` from anyone
+else is caller-supplied text and is never promoted.
+
+```json
+{"at":"2026-11-27T05:38:44Z","remote":"172.17.0.1:51422",
+ "client":"203.0.113.9","method":"GET","host":"example.org","path":"/.env",
+ "status":404}
+```
+
+If nothing writes `X-Forwarded-For`, or the network address-translates the
+caller, `client` is empty and the capture cannot name the scanner; that is a
+property of the path in front, not of the capture.
+
 An observation gateway is a named exception in the preflight: a tokenless public
 bind is refused unless **both** `allow_empty` and a capture file are set, so an
 operator who forgets a token on a serving gateway is still stopped. It also needs

@@ -134,15 +134,90 @@ func TestDumpIsRateLimited(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://x/scan", http.NoBody)
 	req.RemoteAddr = "192.0.2.9:1234"
 	for i := 0; i < 20; i++ {
-		dumper.Record(req, http.StatusNotFound)
+		dumper.Record(req, http.StatusNotFound, "")
 	}
 	if lines := readDump(t, path); len(lines) != 1 {
 		t.Fatalf("wrote %d lines for a 1/s budget", len(lines))
 	}
 
 	clock = clock.Add(2 * time.Second)
-	dumper.Record(req, http.StatusNotFound)
+	dumper.Record(req, http.StatusNotFound, "")
 	if lines := readDump(t, path); len(lines) != 2 {
 		t.Fatalf("the next window admitted %d lines, want 2", len(lines))
+	}
+}
+
+// Behind a terminator the socket peer is the proxy. A capture that recorded only
+// `remote` would name one load balancer for every scanner, so the address the
+// proxy appended is carried as `client` and the socket peer is kept as `remote`.
+func TestDumpNamesTheClientBehindATerminator(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	dumper, _ := NewDumper(path, 1000)
+	defer func() { _ = dumper.Close() }()
+
+	terminators, err := ParsePeers([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		Resolver:   NewEmptyResolver(),
+		Forwarder:  &Forwarder{BorderKey: []byte(testKey)},
+		Token:      testToken,
+		Observer:   NewObserver(),
+		Terminator: terminators,
+		Dump:       dumper,
+	}
+	srv := httptest.NewServer(server.Handler())
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/.env", http.NoBody)
+	// A caller-supplied element first, the proxy's own element last: the last is
+	// the only one the terminator wrote.
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 198.51.100.7")
+	if resp, err := srv.Client().Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+
+	lines := readDump(t, path)
+	if len(lines) != 1 {
+		t.Fatalf("dumped %d lines, want 1: %v", len(lines), lines)
+	}
+	if got := lines[0]["client"]; got != "198.51.100.7" {
+		t.Fatalf("client = %v, want the last forwarded element", got)
+	}
+	if remote, _ := lines[0]["remote"].(string); !strings.HasPrefix(remote, "127.0.0.1:") {
+		t.Fatalf("remote = %v, want the socket peer", lines[0]["remote"])
+	}
+}
+
+// X-Forwarded-For from anyone but a configured terminator is caller-supplied
+// text, and a capture must not promote it to a claimed source.
+func TestDumpIgnoresForwardedForFromAnUntrustedPeer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	dumper, _ := NewDumper(path, 1000)
+	defer func() { _ = dumper.Close() }()
+
+	server := &Server{
+		Resolver:  NewEmptyResolver(),
+		Forwarder: &Forwarder{BorderKey: []byte(testKey)},
+		Token:     testToken,
+		Observer:  NewObserver(),
+		Dump:      dumper,
+	}
+	srv := httptest.NewServer(server.Handler())
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/.env", http.NoBody)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if resp, err := srv.Client().Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+
+	lines := readDump(t, path)
+	if len(lines) != 1 {
+		t.Fatalf("dumped %d lines, want 1", len(lines))
+	}
+	if got, ok := lines[0]["client"]; ok {
+		t.Fatalf("an untrusted X-Forwarded-For was promoted: %v", got)
 	}
 }

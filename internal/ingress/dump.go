@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+// A capture is only evidence if it names the caller. Behind a terminator the
+// socket peer is the proxy, so the address the proxy saw is carried separately
+// as `client`; a capture that only recorded `remote` would name one load
+// balancer for every scanner on the internet.
+
 // Dumper records traffic the front refused. Pointed at an empty gateway — no
 // agreements, no token — every request is refused, so the file becomes a record
 // of what the internet says to an unconfigured host: scanners, path probes, and
@@ -54,8 +59,9 @@ func NewDumper(path string, rate int) (*Dumper, error) {
 // Serve records every response that was not a success. 404 and 405 from the mux
 // are included: a scanner's most interesting request is the one no route answers.
 // It is called through the server rather than wrapped once, so the capture file
-// can be attached after the mux is built.
-func (d *Dumper) Serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
+// can be attached after the mux is built. client is the caller the server named
+// for a request relayed by a terminator; empty when the socket peer is the caller.
+func (d *Dumper) Serve(next http.Handler, w http.ResponseWriter, r *http.Request, client string) {
 	if d == nil {
 		next.ServeHTTP(w, r)
 		return
@@ -66,13 +72,14 @@ func (d *Dumper) Serve(next http.Handler, w http.ResponseWriter, r *http.Request
 		rec.status = http.StatusOK
 	}
 	if rec.status >= http.StatusBadRequest {
-		d.Record(r, rec.status)
+		d.Record(r, rec.status, client)
 	}
 }
 
 type dumpRecord struct {
 	At      string            `json:"at"`
 	Remote  string            `json:"remote"`
+	Client  string            `json:"client,omitempty"`
 	Method  string            `json:"method"`
 	Host    string            `json:"host"`
 	Path    string            `json:"path"`
@@ -82,7 +89,7 @@ type dumpRecord struct {
 }
 
 // Record writes one refused request, within the rate budget.
-func (d *Dumper) Record(r *http.Request, status int) {
+func (d *Dumper) Record(r *http.Request, status int, client string) {
 	if d == nil || d.file == nil || r == nil {
 		return
 	}
@@ -103,6 +110,7 @@ func (d *Dumper) Record(r *http.Request, status int) {
 	rec := dumpRecord{
 		At:      now.UTC().Format(time.RFC3339Nano),
 		Remote:  clip(r.RemoteAddr, dumpMaxValue),
+		Client:  clip(client, 128),
 		Method:  clip(r.Method, 16),
 		Host:    clip(r.Host, dumpMaxValue),
 		Path:    clip(r.URL.Path, dumpMaxValue),

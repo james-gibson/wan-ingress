@@ -249,6 +249,18 @@ capped, rate limited, and **never includes `Authorization`, `Cookie`,
 gateway it records what the internet says to an unconfigured host; pointed at a
 live gateway it records the requests the gateway did not expect.
 
+A capture is only evidence if it names the caller. Behind a terminator the
+socket peer is the proxy, so the record carries `client` — the last
+`X-Forwarded-For` element, which is the one the proxy appended — and `remote`
+stays the socket peer. The forwarded value is believed only when the peer is in
+`terminator`: a caller that writes its own `X-Forwarded-For` adds noise ahead of
+the real hop and cannot overwrite it
+(`TestDumpNamesTheClientBehindATerminator`,
+`TestDumpIgnoresForwardedForFromAnUntrustedPeer`). If the path in front
+address-translates callers, no capture can name them; the missing `client` is the
+record saying so.
+
+
 ## Eviction
 
 Refusals are counted per address and, past a threshold in a window, written to a

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -62,7 +63,7 @@ func (s *Server) Handler() http.Handler {
 	// after NewServer returns, and a reload may replace it. The wrapper is what
 	// gets cached — caching the bare mux here would drop the capture entirely.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.Dump.Serve(mux, w, r)
+		s.Dump.Serve(mux, w, r, s.clientAddress(r))
 	})
 	s.handler = handler
 	return handler
@@ -70,6 +71,29 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) ready() bool {
 	return s != nil && s.Resolver != nil && s.Token != "" && s.Forwarder.Ready()
+}
+
+// clientAddress is the caller a capture should name. When the socket peer is a
+// configured terminator the peer is the proxy, not the client, so the address
+// the proxy saw is taken from the last X-Forwarded-For element — the element the
+// proxy itself appended. Earlier elements are caller-supplied and are never
+// evidence; a caller that writes its own X-Forwarded-For can only add noise
+// ahead of the real hop, which is why the last one is read.
+func (s *Server) clientAddress(r *http.Request) string {
+	if r == nil || !s.Terminator.Contains(r.RemoteAddr) {
+		return ""
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		last := strings.TrimSpace(parts[len(parts)-1])
+		if net.ParseIP(last) != nil {
+			return last
+		}
+	}
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(realIP) != nil {
+		return realIP
+	}
+	return ""
 }
 
 func (s *Server) serveResolve(w http.ResponseWriter, r *http.Request) {
