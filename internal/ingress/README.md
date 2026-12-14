@@ -172,7 +172,7 @@ the delete is best-effort and the 5m TTL is the authority until that lands.
 - Five `testing.F` targets: `FuzzResolveName`, `FuzzQuarantineContract`,
   `FuzzBorderForward`, `FuzzCanonicalize`, `FuzzConfig`.
   [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
-  runs a 30s smoke per target on every PR, a 10m nightly per target on Linux
+  runs a 30s smoke per target on every PR, a 10m weekly run per target on Linux
   and macOS runners, and the static cross-build. Crashers become
   `testdata/fuzz/` regressions and update the feature, not just the code — the
   `"0 ."` non-idempotence and the `%25` reparse failure found by

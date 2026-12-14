@@ -294,7 +294,7 @@ whatever headers travel with it; that is asserted in
 - `ocd-smoke-alarm validate -config configs/wan-ingress-alarm.yaml` — valid
 - `harness/spike.sh` — PASS, with the light transitions recorded above
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml) enforces the PR 30s
-  fuzz smoke, the 10m nightly fuzz on Linux/macOS, the cross-build matrix and
+  fuzz smoke, the 10m weekly fuzz on Linux/macOS, the cross-build matrix and
   the image build
 
 Refusals are observable on `/status`; the registry (not the binary) judges the

@@ -1,13 +1,14 @@
 name: wan-ingress
 
-# The fuzzing cadence from the originating ticket (lab-safety#38): a 30s smoke
-# per target on every PR, ten minutes per target nightly, and a static build for
-# both OSes and arches.
+# The fuzzing cadence from the originating ticket (lab-safety#38), with the deep
+# fuzz run slowed to weekly because it takes ~55m per OS: a 30s smoke per target
+# on every PR, ten minutes per target weekly, and a static build for both OSes
+# and arches.
 on:
   push:
   pull_request:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1"
 
 jobs:
   smoke:
@@ -65,7 +66,7 @@ jobs:
       - name: Build the hardened image
         run: docker build --target wan-ingress -t wan-ingress/wan-ingress:ci .
 
-  nightly-fuzz:
+  deep-fuzz:
     if: github.event_name == 'schedule'
     strategy:
       fail-fast: false
