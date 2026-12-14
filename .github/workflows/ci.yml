@@ -1,14 +1,34 @@
 name: wan-ingress
 
-# The fuzzing cadence from the originating ticket (lab-safety#38), with the deep
-# fuzz run slowed to weekly because it takes ~55m per OS: a 30s smoke per target
-# on every PR, ten minutes per target weekly, and a static build for both OSes
-# and arches.
+# The fuzzing cadence from the originating ticket (lab-safety#38), retuned for
+# what the minutes actually buy: a 30s smoke per target on every PR, a weekly
+# deep hunt on Linux only, and a static build for both OSes and arches.
+#
+# Two facts drove the retune. The targets are pure logic over httptest, so a
+# macOS leg explores the same state space as the Linux leg — the second OS bought
+# duplication, not coverage, at 10x the minute cost ($0.062/min vs $0.006). And
+# setup-go's build cache is keyed on go.sum, so every scheduled run restored the
+# same Nov 27 snapshot and discarded what it learned: 16 nightly deep runs were 16
+# fresh 10-minute searches and found nothing. The corpus is now its own cache.
+#
+# That cache is an optimization, not a guarantee: GitHub may evict a cache that has
+# not been accessed for a week, and a weekly run lands on that edge. If the corpus
+# is gone the run degrades to a fresh search rather than failing.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      fuzz_minutes:
+        description: "Minutes per target for a manual hunt"
+        required: false
+        default: "10"
   schedule:
     - cron: "17 3 * * 1"
+
+env:
+  FUZZ_TARGETS: FuzzResolveName FuzzQuarantineContract FuzzBorderForward FuzzCanonicalize FuzzRouteStart FuzzShapeAdmission FuzzConfig
 
 jobs:
   smoke:
@@ -42,7 +62,7 @@ jobs:
       - name: Fuzz smoke — 30s per target
         shell: bash
         run: |
-          for target in FuzzResolveName FuzzQuarantineContract FuzzBorderForward FuzzCanonicalize FuzzConfig; do
+          for target in $FUZZ_TARGETS; do
             go test ./internal/ingress -run='^$' -fuzz="^${target}$" -fuzztime=30s
           done
 
@@ -67,23 +87,38 @@ jobs:
         run: docker build --target wan-ingress -t wan-ingress/wan-ingress:ci .
 
   deep-fuzz:
-    if: github.event_name == 'schedule'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Locate the fuzz corpus
+        shell: bash
+        run: echo "FUZZ_CORPUS=$(go env GOCACHE)/fuzz" >> "$GITHUB_ENV"
+      # A unique key per run, restored by prefix: actions/cache refuses to overwrite
+      # an exact-key hit, which is what held this corpus at its first snapshot.
+      - name: Restore the accumulated corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.FUZZ_CORPUS }}
+          key: fuzz-corpus-v1-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-v1-
       - name: Fuzz — 10m per target
         shell: bash
+        env:
+          FUZZ_MINUTES: ${{ github.event.inputs.fuzz_minutes || '10' }}
         run: |
-          for target in FuzzResolveName FuzzQuarantineContract FuzzBorderForward FuzzCanonicalize FuzzConfig; do
-            go test ./internal/ingress -run='^$' -fuzz="^${target}$" -fuzztime=10m
+          for target in $FUZZ_TARGETS; do
+            go test ./internal/ingress -run='^$' -fuzz="^${target}$" -fuzztime="${FUZZ_MINUTES}m"
           done
+      - name: Save the accumulated corpus
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.FUZZ_CORPUS }}
+          key: fuzz-corpus-v1-${{ github.run_id }}
 
   release-config:
     if: github.event_name != 'schedule'

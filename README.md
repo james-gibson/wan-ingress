@@ -282,19 +282,20 @@ whatever headers travel with it; that is asserted in
   freshness and signature contract
 - `./wan-ingress -check-config -config <file>` — the deployment preflight
   (refuses placeholders, weak secrets and plaintext public binds)
-- five fuzz targets: `FuzzResolveName`, `FuzzQuarantineContract`,
-  `FuzzBorderForward`, `FuzzCanonicalize`, `FuzzConfig`. Two parts of the
-  feature are fuzz regressions: `"0 ."` was canonicalised with a trailing space
-  on one read and differently on the next (fixed by trimming to a fixed point),
-  and `%25` decoded to a canonical `%` that then failed to reparse (fixed by
-  refusing a decoded percent). Both crashers are kept in `testdata/fuzz/`.
+- seven fuzz targets: `FuzzResolveName`, `FuzzQuarantineContract`,
+  `FuzzBorderForward`, `FuzzCanonicalize`, `FuzzRouteStart`, `FuzzShapeAdmission`,
+  `FuzzConfig`. Two parts of the feature are fuzz regressions: `"0 ."` was
+  canonicalised with a trailing space on one read and differently on the next
+  (fixed by trimming to a fixed point), and `%25` decoded to a canonical `%` that
+  then failed to reparse (fixed by refusing a decoded percent). Both crashers are
+  kept in `testdata/fuzz/`.
 - `go test ./...` includes the shipped example's refusal
   (`TestShippedExampleConfigIsNotDeployable`), so a public credential cannot be
   merged back in
 - `ocd-smoke-alarm validate -config configs/wan-ingress-alarm.yaml` — valid
 - `harness/spike.sh` — PASS, with the light transitions recorded above
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml) enforces the PR 30s
-  fuzz smoke, the 10m weekly fuzz on Linux/macOS, the cross-build matrix and
+  fuzz smoke, the 10m weekly Linux fuzz, the cross-build matrix and
   the image build
 
 Refusals are observable on `/status`; the registry (not the binary) judges the

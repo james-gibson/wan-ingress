@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const fuzzBorder = "http://127.0.0.1:19100/cluster"
@@ -173,6 +175,167 @@ func FuzzCanonicalize(f *testing.F) {
 			t.Fatalf("ParseName is not idempotent: %q -> %q (%v)", canonical, again, err)
 		}
 	})
+}
+
+// FuzzRouteStart: the carried route start is caller-supplied bytes. Whatever it
+// holds, RouteStart either dissolves with the typed error or returns a start that
+// is parseable, not in the future, and within the span. It never panics and never
+// returns a nil error with a garbage start.
+func FuzzRouteStart(f *testing.F) {
+	f.Add("", int64(0), int64(15000))
+	f.Add("9223372036854775807", int64(0), int64(15000))
+	f.Add("0", int64(0), int64(15000))
+	f.Add("-1", int64(0), int64(15000))
+	f.Add("abc", int64(0), int64(15000))
+	f.Add("18446744073709551616", int64(0), int64(15000))
+	f.Fuzz(func(t *testing.T, carried string, nowMS int64, spanMS int64) {
+		if len(carried) > 4096 {
+			t.Skip()
+		}
+		now := time.UnixMilli(nowMS)
+		span := time.Duration(spanMS) * time.Millisecond
+		start, err := RouteStart(carried, now, span)
+		if err != nil {
+			if !errors.Is(err, ErrRouteDissolved) {
+				t.Fatalf("dissolved with a non-typed error: %v", err)
+			}
+			if start != 0 {
+				t.Fatalf("dissolved route still carried a start: %d", start)
+			}
+			return
+		}
+		// accepted: the start must be a valid millisecond instant within the span
+		if start > nowMS {
+			t.Fatalf("accepted a future start %d > now %d", start, nowMS)
+		}
+		if nowMS-start > spanMS && spanMS >= 0 {
+			t.Fatalf("accepted a start %d older than the span %d (age %d)", start, spanMS, nowMS-start)
+		}
+		if carried != "" {
+			parsed, perr := strconv.ParseInt(carried, 10, 64)
+			if perr != nil {
+				t.Fatalf("accepted an unparseable carried start %q", carried)
+			}
+			if parsed != start {
+				t.Fatalf("accepted carried %q as start %d", carried, start)
+			}
+		}
+	})
+}
+
+// FuzzShapeAdmission: the declared class is a caller-supplied claim, checked
+// against a grant. The set is built grant-valid on purpose: VerifyGrant refuses an
+// empty class, a non-positive bound and a duplicated class, so a finding in any
+// other state would only report that NewShapeSet trusts its caller — which is
+// true, and not reachable from a verified grant. A claim either resolves to a
+// configured class that covers the body or is refused with a typed error; and a
+// class never carries more in flight than it grants.
+func FuzzShapeAdmission(f *testing.F) {
+	f.Add("small", int64(1024), "small", "bulk", int64(4096), int64(1<<20), int64(2))
+	f.Add("bulk", int64(1024), "small", "bulk", int64(4096), int64(1<<20), int64(2))
+	f.Add("small", int64(1<<21), "small", "bulk", int64(4096), int64(1<<20), int64(2))
+	f.Add("", int64(-1), "small", "bulk", int64(4096), int64(1<<20), int64(1))
+	f.Add("nope", int64(0), "small", "bulk", int64(4096), int64(1<<20), int64(1))
+	f.Fuzz(func(t *testing.T, declared string, bodyLen int64, narrowName string, wideName string, narrowMax int64, wideExtra int64, conns int64) {
+		if len(declared) > 1024 || len(narrowName) > 1024 || len(wideName) > 1024 {
+			t.Skip()
+		}
+		narrow := grantClass(narrowName, "small")
+		wide := grantClass(wideName, "bulk")
+		if wide == narrow {
+			wide = narrow + "-wide" // a duplicated class is refused, so it cannot reach here
+		}
+		lo := grantBound(narrowMax, 1, 1<<20)
+		hi := lo + grantBound(wideExtra, 1, 1<<20) // strictly wider, or the classes collapse
+		set := NewShapeSet([]ShapeLimit{
+			{Class: narrow, MaxBytes: lo, MaxConns: 1},
+			{Class: wide, MaxBytes: hi, MaxConns: grantConns(conns)},
+		})
+		if set == nil {
+			t.Fatal("NewShapeSet dropped a non-empty grant")
+		}
+		// Classify's "smallest class that covers the body" promise depends on the
+		// grant being ordered, whatever order it arrived in.
+		if ordered := set.Limits(); ordered[0].MaxBytes > ordered[1].MaxBytes {
+			t.Fatalf("NewShapeSet did not order the grant: %d before %d", ordered[0].MaxBytes, ordered[1].MaxBytes)
+		}
+
+		limit, err := set.Decide(declared, bodyLen)
+		if err != nil {
+			if !errors.Is(err, ErrShapeUnknown) && !errors.Is(err, ErrShapeMismatch) {
+				t.Fatalf("untyped shape refusal for %q/%d: %v", declared, bodyLen, err)
+			}
+			return
+		}
+		if limit.Class != narrow && limit.Class != wide {
+			t.Fatalf("admitted class %q, which the grant does not carry", limit.Class)
+		}
+		// Declaring a class too small for the body is the hostile-client case the
+		// header exists to close; it must never be admitted.
+		if bodyLen >= 0 && limit.MaxBytes < bodyLen {
+			t.Fatalf("class %q covers %d bytes but admitted a body of %d", limit.Class, limit.MaxBytes, bodyLen)
+		}
+		// Declaring the class your body already belongs to must not buy a different
+		// budget than size inference alone would have chosen.
+		if inferred := set.Classify(bodyLen); inferred.Class == declared && inferred.MaxBytes != limit.MaxBytes {
+			t.Fatalf("declared %q resolved to %d bytes, size alone resolved it to %d", declared, limit.MaxBytes, inferred.MaxBytes)
+		}
+		// A chunked body carries no length to check, so it must land in the widest
+		// class instead of slipping into the tight one.
+		if declared == "" && bodyLen < 0 && limit.Class != wide {
+			t.Fatalf("an unshaped chunked body took class %q, not the widest %q", limit.Class, wide)
+		}
+
+		// The budget is the whole point of the shape: never more than MaxConns
+		// slots, and every taken slot handed back.
+		var releases []func()
+		for i := 0; i <= limit.MaxConns; i++ {
+			release, ok := set.Take(limit)
+			if !ok {
+				break
+			}
+			if release == nil {
+				t.Fatal("Take admitted with a nil release")
+			}
+			releases = append(releases, release)
+		}
+		if len(releases) > limit.MaxConns {
+			t.Fatalf("class %q granted %d slots, admitted %d", limit.Class, limit.MaxConns, len(releases))
+		}
+		for _, release := range releases {
+			release()
+		}
+		if inflight := set.InFlight(); inflight[limit.Class] != 0 {
+			t.Fatalf("class %q leaked %d slots after release", limit.Class, inflight[limit.Class])
+		}
+	})
+}
+
+// grantClass keeps a fuzzed class name inside the domain a grant may carry:
+// VerifyGrant refuses an empty class, so the front can never be handed one.
+func grantClass(name, fallback string) string {
+	if name == "" {
+		return fallback
+	}
+	return name
+}
+
+// grantBound keeps a fuzzed bound positive. VerifyGrant refuses max_bytes and
+// max_conns of zero or less; NewShapeSet itself does not check, and a negative
+// max_conns panics in makechan — a caller that skipped verification is the only
+// way to get there, so the target stays on the verified side of that line.
+func grantBound(v, lo, hi int64) int64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func grantConns(v int64) int {
+	return int(grantBound(v, 1, 4))
 }
 
 // FuzzConfig: arbitrary agreement bytes either fail loudly or produce routes

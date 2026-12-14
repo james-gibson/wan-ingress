@@ -169,11 +169,16 @@ the delete is best-effort and the 5m TTL is the authority until that lands.
   border, the probe handshake, the registry lease, and the reload switch.
 - `harness/spike.sh` is the rung-2 check: the lab's own smoke-alarm and
   adhd judge the transitions over the wire.
-- Five `testing.F` targets: `FuzzResolveName`, `FuzzQuarantineContract`,
-  `FuzzBorderForward`, `FuzzCanonicalize`, `FuzzConfig`.
+- Seven `testing.F` targets: `FuzzResolveName`, `FuzzQuarantineContract`,
+  `FuzzBorderForward`, `FuzzCanonicalize`, `FuzzRouteStart`, `FuzzShapeAdmission`,
+  `FuzzConfig`. The last two cover the parsers that landed after the suite was
+  frozen: the carried `X-Lab-Route-Start` and the declared `X-Lab-Shape`. Neither
+  header reaches the other five targets, which build a `Server` with `Shapes`,
+  `Peers` and `Terminator` unset and set no shape header, so they resolve every
+  admission question through a nil guard rather than fuzzing it.
   [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
-  runs a 30s smoke per target on every PR, a 10m weekly run per target on Linux
-  and macOS runners, and the static cross-build. Crashers become
+  runs a 30s smoke per target on every PR, a 10m weekly run per target on Linux,
+  and the static cross-build. Crashers become
   `testdata/fuzz/` regressions and update the feature, not just the code — the
   `"0 ."` non-idempotence and the `%25` reparse failure found by
   `FuzzCanonicalize` are the first two examples.
