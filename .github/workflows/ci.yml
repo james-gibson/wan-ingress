@@ -13,7 +13,13 @@ name: wan-ingress
 #
 # That cache is an optimization, not a guarantee: GitHub may evict a cache that has
 # not been accessed for a week, and a weekly run lands on that edge. If the corpus
-# is gone the run degrades to a fresh search rather than failing.
+# is gone the run degrades to a fresh search rather than failing. The second
+# dispatch run restored a baseline of 176 inputs where the first had 11, so the
+# minutes now accumulate instead of resetting.
+#
+# A 0/sec progress line is not an idle engine. The exec counter can lag by tens of
+# seconds while workers are saturated; check per-process CPU before concluding a
+# target has stalled. See #13.
 on:
   push:
     branches: [main]
@@ -62,9 +68,18 @@ jobs:
       - name: Fuzz smoke — 30s per target
         shell: bash
         run: |
+          # Same reason as the deep run: a single failing target must not hide the
+          # rest, or the PR stops reporting everything the suite can say about it.
+          failed=""
           for target in $FUZZ_TARGETS; do
-            go test ./internal/ingress -run='^$' -fuzz="^${target}$" -fuzztime=30s
+            if ! go test ./internal/ingress -run='^$' -fuzz="^${target}$" -fuzztime=30s; then
+              failed="$failed $target"
+            fi
           done
+          if [ -n "$failed" ]; then
+            echo "fuzz targets failed:$failed" >&2
+            exit 1
+          fi
 
   cross-build:
     if: github.event_name != 'schedule'
@@ -99,6 +114,9 @@ jobs:
         run: echo "FUZZ_CORPUS=$(go env GOCACHE)/fuzz" >> "$GITHUB_ENV"
       # A unique key per run, restored by prefix: actions/cache refuses to overwrite
       # an exact-key hit, which is what held this corpus at its first snapshot.
+      # Bump the v1 prefix whenever a target's parameter list changes — a stored
+      # entry of the old arity fails to load with "wrong number of values in corpus
+      # entry", which reads like a product bug and is not one.
       - name: Restore the accumulated corpus
         uses: actions/cache/restore@v4
         with:
@@ -106,15 +124,26 @@ jobs:
           key: fuzz-corpus-v1-${{ github.run_id }}
           restore-keys: |
             fuzz-corpus-v1-
-      - name: Fuzz — 10m per target
+      - name: Deep fuzz
         shell: bash
         env:
           FUZZ_MINUTES: ${{ github.event.inputs.fuzz_minutes || '10' }}
         run: |
+          # Every target runs even if one fails. Aborting on the first failure hid
+          # the other six, and skipped the corpus save — discarding the very inputs
+          # that made the failure reproducible.
+          failed=""
           for target in $FUZZ_TARGETS; do
-            go test ./internal/ingress -run='^$' -fuzz="^${target}$" -fuzztime="${FUZZ_MINUTES}m"
+            if ! go test ./internal/ingress -run='^$' -fuzz="^${target}$" -fuzztime="${FUZZ_MINUTES}m"; then
+              failed="$failed $target"
+            fi
           done
+          if [ -n "$failed" ]; then
+            echo "fuzz targets failed:$failed" >&2
+            exit 1
+          fi
       - name: Save the accumulated corpus
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.FUZZ_CORPUS }}
