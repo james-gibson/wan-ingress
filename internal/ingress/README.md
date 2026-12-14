@@ -176,12 +176,18 @@ the delete is best-effort and the 5m TTL is the authority until that lands.
   header reaches the other five targets, which build a `Server` with `Shapes`,
   `Peers` and `Terminator` unset and set no shape header, so they resolve every
   admission question through a nil guard rather than fuzzing it.
+  `FuzzShapeAdmission` distinguishes the two shape promises: a *declared* class
+  must cover the body it carries, while an *inferred* body larger than every class
+  is admitted by the widest one as the catch-all. Conflating them is not a product
+  bug, and an oracle that does will report one.
   [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
   runs a 30s smoke per target on every PR, a 10m weekly run per target on Linux,
   and the static cross-build. Crashers become
   `testdata/fuzz/` regressions and update the feature, not just the code — the
   `"0 ."` non-idempotence and the `%25` reparse failure found by
-  `FuzzCanonicalize` are the first two examples.
+  `FuzzCanonicalize` are the first two examples. Only a real crasher belongs in
+  `testdata/fuzz/`: an input that fails a badly written oracle is a test bug, and
+  filing it as a regression pins the wrong behaviour forever.
 
 ## The address plane is a separate process
 

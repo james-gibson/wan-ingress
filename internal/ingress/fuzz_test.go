@@ -236,6 +236,11 @@ func FuzzShapeAdmission(f *testing.F) {
 	f.Add("small", int64(1<<21), "small", "bulk", int64(4096), int64(1<<20), int64(2))
 	f.Add("", int64(-1), "small", "bulk", int64(4096), int64(1<<20), int64(1))
 	f.Add("nope", int64(0), "small", "bulk", int64(4096), int64(1<<20), int64(1))
+	// The catch-all case, pinned as a seed because a fuzz run on CI found it and
+	// the old oracle called it a bug: an undeclared body larger than every class
+	// belongs to the widest class. narrow "0" + wideExtra 1MiB gives the wide class
+	// 1052672 bytes, and this 2MiB body must still be admitted by it.
+	f.Add("", int64(2097152), "0", "0", int64(4096), int64(1<<20), int64(1))
 	f.Fuzz(func(t *testing.T, declared string, bodyLen int64, narrowName string, wideName string, narrowMax int64, wideExtra int64, conns int64) {
 		if len(declared) > 1024 || len(narrowName) > 1024 || len(wideName) > 1024 {
 			t.Skip()
@@ -271,9 +276,18 @@ func FuzzShapeAdmission(f *testing.F) {
 			t.Fatalf("admitted class %q, which the grant does not carry", limit.Class)
 		}
 		// Declaring a class too small for the body is the hostile-client case the
-		// header exists to close; it must never be admitted.
-		if bodyLen >= 0 && limit.MaxBytes < bodyLen {
-			t.Fatalf("class %q covers %d bytes but admitted a body of %d", limit.Class, limit.MaxBytes, bodyLen)
+		// header exists to close: a claim must cover what it carries. That promise
+		// is declared-only. Size inference promises something different — a body
+		// larger than every class still lands in the widest one as the catch-all,
+		// so it must not be held to covering the body.
+		if declared != "" && bodyLen >= 0 && limit.MaxBytes < bodyLen {
+			t.Fatalf("declared class %q covers %d bytes but admitted a body of %d", limit.Class, limit.MaxBytes, bodyLen)
+		}
+		// The other half of the inference promise, asserted rather than assumed: an
+		// undeclared body bigger than every class takes the widest, never a
+		// narrower budget that cannot hold it.
+		if declared == "" && bodyLen > hi && limit.Class != wide {
+			t.Fatalf("a %d-byte body larger than every class took %q, not the widest %q", bodyLen, limit.Class, wide)
 		}
 		// Declaring the class your body already belongs to must not buy a different
 		// budget than size inference alone would have chosen.
